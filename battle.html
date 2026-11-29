@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Самый добрый район Атырау — Рядом</title>
+<meta name="description" content="Батл районов Атырау: выберите свой район и запишитесь помощником в приложении «Рядом».">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #eef5e8;
+    --card: #ffffff;
+    --ink: #1f3314;
+    --muted: #5b6b52;
+    --green: #3f8a24;
+    --green-deep: #2b6316;
+    --honey: #e3a92b;
+    --line: #d3e2c6;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #121a0e;
+      --card: #1c2716;
+      --ink: #e8f1e0;
+      --muted: #a8b99c;
+      --green: #6cbf47;
+      --green-deep: #8fd46b;
+      --honey: #f0bd4a;
+      --line: #2f3f26;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "Golos Text", system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    line-height: 1.5;
+  }
+  main { max-width: 480px; margin: 0 auto; padding: 32px 20px 48px; }
+  .pin { display: block; width: 72px; height: 92px; margin: 0 auto 16px; }
+  h1 {
+    font-size: 2rem; line-height: 1.15; font-weight: 800;
+    text-align: center; margin: 0 0 12px; letter-spacing: -0.01em;
+  }
+  .lead { text-align: center; color: var(--muted); margin: 0 auto 28px; max-width: 34ch; }
+  .districts { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+  .districts a {
+    display: flex; align-items: center; gap: 14px;
+    padding: 16px 18px; border-radius: 14px;
+    background: var(--card); border: 1.5px solid var(--line);
+    color: var(--ink); text-decoration: none;
+    font-size: 1.15rem; font-weight: 600;
+    transition: border-color .15s, transform .15s;
+  }
+  .districts a:hover { border-color: var(--green); }
+  .districts a:active { transform: scale(.98); }
+  .districts a:focus-visible { outline: 3px solid var(--honey); outline-offset: 2px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--green); flex: none; }
+  .plus {
+    margin-left: auto; width: 36px; height: 36px; border-radius: 50%;
+    display: grid; place-items: center;
+    background: var(--green); color: #fff; font-size: 1.4rem; font-weight: 800; line-height: 1;
+  }
+  .how { margin-top: 28px; color: var(--muted); font-size: .95rem; }
+  .how p { margin: 0 0 8px; }
+  .insta {
+    margin-top: 28px; padding: 20px; border-radius: 14px;
+    background: var(--card); border: 1.5px solid var(--line); text-align: center;
+  }
+  .insta p { margin: 0 0 14px; font-size: .98rem; }
+  .insta a {
+    display: inline-block; padding: 12px 22px; border-radius: 999px;
+    background: var(--green); color: #fff; text-decoration: none; font-weight: 600;
+  }
+  .insta a:focus-visible { outline: 3px solid var(--honey); outline-offset: 2px; }
+  footer { margin-top: 28px; text-align: center; font-size: .9rem; color: var(--muted); }
+  footer strong { color: var(--green-deep); }
+  @media (prefers-reduced-motion: reduce) { .districts a { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <svg class="pin" viewBox="0 0 72 92" aria-hidden="true">
+    <path d="M36 2C17.2 2 2 17 2 35.6 2 60 36 90 36 90s34-30 34-54.4C70 17 54.8 2 36 2z" fill="var(--green)"/>
+    <path d="M36 52c-1-.9-14-10.5-14-19.2 0-5 3.8-8.6 8.4-8.6 2.6 0 4.6 1.2 5.6 3 1-1.8 3-3 5.6-3 4.6 0 8.4 3.6 8.4 8.6C50 41.5 37 51.1 36 52z" fill="#fff"/>
+  </svg>
+
+  <h1>Какой район Атырау самый добрый?</h1>
+  <p class="lead">Нажмите на свой район и отправьте «+». Каждый помощник — очко вашему району.</p>
+
+  <ul class="districts" id="list"></ul>
+
+  <div class="how">
+    <p>Откроется WhatsApp с готовым сообщением. Допишите имя и чем можете помочь — и нажмите «Отправить».</p>
+    <p>Ваш номер никто, кроме организатора, не увидит.</p>
+  </div>
+
+  <div class="insta">
+    <p>Счёт районов публикуем каждый день в нашем Instagram — подписывайтесь, чтобы не пропустить, кто лидирует 🏆</p>
+    <a href="https://www.instagram.com/dina_baitimirova/" target="_blank" rel="noopener">Смотреть счёт в Instagram</a>
+  </div>
+
+  <footer>Батл районов приложения <strong>«Рядом»</strong> — соседи помогают соседям</footer>
+</main>
+
+<script>
+  const phone = "77783279491";
+  const districts = ["Самал", "Нурсая", "Авангард", "Жилгородок", "Химпоселок",
+                     "Привокзальный", "Балыкшы", "Береке", "Акжайык", "Ракуша"];
+  const list = document.getElementById("list");
+  districts.forEach(function (d) {
+    const text = d + " +\nИмя:\nЧем могу помочь:";
+    const li = document.createElement("li");
+    const a = document.createElement("a");
+    a.href = "https://wa.me/" + phone + "?text=" + encodeURIComponent(text);
+    a.target = "_blank";
+    a.rel = "noopener";
+    a.innerHTML = '<span class="dot"></span><span>' + d + '</span><span class="plus" aria-hidden="true">+</span>';
+    a.setAttribute("aria-label", "Записаться помощником: " + d);
+    li.appendChild(a);
+    list.appendChild(li);
+  });
+</script>
+</body>
+</html>
