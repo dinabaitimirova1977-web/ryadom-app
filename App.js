@@ -23,7 +23,7 @@ import * as Updates from 'expo-updates';
 
 WebBrowser.maybeCompleteAuthSession();
 
-const API_URL = 'https://ryadom-backend-production.up.railway.app';
+const API_URL = 'https://89-126-195-224.sslip.io';
 const SEARCH_RADIUS_KM = 30; // весь Атырау
 
 // Кнопка «Стать партнёром», цена и оплата есть только в APK для кафе (канал apk-partners).
@@ -32,6 +32,29 @@ const IS_EXPO_GO = Constants.executionEnvironment === 'storeClient';
 const IS_APK = Updates.channel === 'apk-partners' || IS_EXPO_GO;
 const KASPI_PAY_URL = 'https://pay.kaspi.kz/pay/y0lpmrri';
 const PARTNER_PRICE = '25 000 ₸';
+
+// ===== Пропуск (токен) =====
+// Сервер выдаёт пропуск при входе через Google или Apple.
+// Приложение прикладывает его к каждому запросу, чтобы никто не мог действовать от чужого имени.
+let authToken = null;
+let onAuthExpired = null; // вызывается, если сервер попросил войти заново
+
+const apiFetch = async (path, options = {}) => {
+  const headers = { ...(options.headers || {}) };
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  const res = await fetch(`${API_URL}${path}`, { ...options, headers });
+  if (res.status === 401 && onAuthExpired) onAuthExpired();
+  return res;
+};
+
+// Понятный текст ошибки входа (в том числе для заблокированных)
+const loginErrorText = (data, fallback) => {
+  const err = String((data && data.error) || '');
+  if ((data && data.code === 'BLOCKED') || /BLOCKED/i.test(err)) {
+    return 'Этот аккаунт заблокирован за нарушение правил «Рядом». Если это ошибка, напишите в поддержку.';
+  }
+  return err || fallback;
+};
 
 // ===== Связь по телефону =====
 const phoneDigits = (phone) => String(phone || '').replace(/\D/g, '');
@@ -112,7 +135,7 @@ export default function App() {
 
   const fetchUserPhone = async (id) => {
     try {
-      const res = await fetch(`${API_URL}/api/requests/phone/${id}`);
+      const res = await apiFetch(`/api/requests/phone/${id}`);
       const data = await res.json();
       rememberPhone(data.phone);
     } catch (e) {
@@ -120,15 +143,40 @@ export default function App() {
     }
   };
 
+  // Выйти из аккаунта на этом телефоне (данные на сервере не трогаем)
+  const clearSession = async () => {
+    authToken = null;
+    await AsyncStorage.multiRemove(['userId', 'userName', 'authToken']);
+    setUserId(null);
+    setUserName('');
+    rememberPhone(null);
+    setStep('phone');
+  };
+
+  // Если сервер ответил «войдите заново» — возвращаем на экран входа
+  useEffect(() => {
+    onAuthExpired = () => {
+      clearSession();
+    };
+    return () => {
+      onAuthExpired = null;
+    };
+  }, []);
+
   useEffect(() => {
     const loadSavedUser = async () => {
       const savedId = await AsyncStorage.getItem('userId');
       const savedName = await AsyncStorage.getItem('userName');
-      if (savedId) {
+      const savedToken = await AsyncStorage.getItem('authToken');
+      if (savedId && savedToken) {
+        authToken = savedToken;
         setUserId(savedId);
         setUserName(savedName || 'Пользователь');
         setStep('role');
         fetchUserPhone(savedId);
+      } else if (savedId) {
+        // Вход был сделан в старой версии, без пропуска — просим войти заново один раз
+        await AsyncStorage.multiRemove(['userId', 'userName']);
       }
     };
     loadSavedUser();
@@ -143,13 +191,15 @@ export default function App() {
   }, []);
 
   // Общий шаг после входа через Google или Apple
-  const saveUser = async (user) => {
+  const saveUser = async (user, token) => {
     const name = user.name || 'Пользователь';
+    authToken = token || null;
     setUserId(user.id);
     setUserName(name);
     rememberPhone(user.phone);
     await AsyncStorage.setItem('userId', String(user.id));
     await AsyncStorage.setItem('userName', name);
+    if (token) await AsyncStorage.setItem('authToken', token);
     setStep('role');
     fetchUserPhone(user.id);
   };
@@ -174,16 +224,16 @@ export default function App() {
         return;
       }
 
-      const res = await fetch(`${API_URL}/api/auth/exchange`, {
+      const res = await apiFetch('/api/auth/exchange', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: authCode }),
       });
       const data = await res.json();
       if (data.success && data.user) {
-        await saveUser(data.user);
+        await saveUser(data.user, data.token);
       } else {
-        Alert.alert('Ошибка', data.error || 'Не удалось войти через Google');
+        Alert.alert('Не удалось войти', loginErrorText(data, 'Не удалось войти через Google'));
       }
     } catch (e) {
       Alert.alert('Ошибка сети', e.message);
@@ -207,7 +257,7 @@ export default function App() {
         .filter(Boolean)
         .join(' ');
 
-      const res = await fetch(`${API_URL}/api/auth/apple`, {
+      const res = await apiFetch('/api/auth/apple', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -218,9 +268,9 @@ export default function App() {
       });
       const data = await res.json();
       if (data.success && data.user) {
-        await saveUser(data.user);
+        await saveUser(data.user, data.token);
       } else {
-        Alert.alert('Ошибка', data.error || 'Не удалось войти через Apple');
+        Alert.alert('Не удалось войти', loginErrorText(data, 'Не удалось войти через Apple'));
       }
     } catch (e) {
       if (e.code !== 'ERR_REQUEST_CANCELED') {
@@ -242,7 +292,7 @@ export default function App() {
   const savePhone = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/requests/set-phone`, {
+      const res = await apiFetch('/api/requests/set-phone', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ user_id: userId, phone: phoneInput }),
@@ -266,9 +316,9 @@ export default function App() {
 
   const openProfile = async (targetUserId) => {
     try {
-      const resUser = await fetch(`${API_URL}/api/users/${targetUserId}`);
+      const resUser = await apiFetch(`/api/users/${targetUserId}`);
       const dataUser = await resUser.json();
-      const resReviews = await fetch(`${API_URL}/api/requests/reviews/${targetUserId}`);
+      const resReviews = await apiFetch(`/api/requests/reviews/${targetUserId}`);
       const dataReviews = await resReviews.json();
       setProfileData(dataUser.user || null);
       setProfileReviews(dataReviews.reviews || []);
@@ -282,11 +332,7 @@ export default function App() {
     Linking.openURL('https://dinabaitimirova1977-web.github.io/ryadom-app/support.html');
   };
   const logout = async () => {
-    await AsyncStorage.removeItem('userId');
-    await AsyncStorage.removeItem('userName');
-    setUserId(null);
-    rememberPhone(null);
-    setStep('phone');
+    await clearSession();
   };
   const deleteAccount = () => {
     Alert.alert(
@@ -299,8 +345,9 @@ export default function App() {
           style: 'destructive',
           onPress: async () => {
             try {
-              const res = await fetch(`${API_URL}/api/users/${userId}`, { method: 'DELETE' });
+              const res = await apiFetch(`/api/users/${userId}`, { method: 'DELETE' });
               if (res.ok) {
+                authToken = null;
                 await AsyncStorage.clear();
                 setUserId(null);
                 rememberPhone(null);
@@ -423,7 +470,7 @@ export default function App() {
     }
     setLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/requests`, {
+      const res = await apiFetch('/api/requests', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -462,8 +509,8 @@ export default function App() {
     const lng = coords && coords.lng ? coords.lng : userLng;
     setLoading(true);
     try {
-      const res = await fetch(
-        `${API_URL}/api/requests?lat=${lat}&lng=${lng}&type=need&radius=${SEARCH_RADIUS_KM}`
+      const res = await apiFetch(
+        `/api/requests?lat=${lat}&lng=${lng}&type=need&radius=${SEARCH_RADIUS_KM}`
       );
       const data = await res.json();
       setRequests(data.requests || []);
@@ -477,8 +524,8 @@ export default function App() {
     const lng = coords && coords.lng ? coords.lng : userLng;
     setLoading(true);
     try {
-      const res = await fetch(
-        `${API_URL}/api/requests?lat=${lat}&lng=${lng}&type=offer&radius=${SEARCH_RADIUS_KM}`
+      const res = await apiFetch(
+        `/api/requests?lat=${lat}&lng=${lng}&type=offer&radius=${SEARCH_RADIUS_KM}`
       );
       const data = await res.json();
       setOffers(data.requests || []);
@@ -490,7 +537,7 @@ export default function App() {
   const loadMyRequests = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/requests/my/${userId}`);
+      const res = await apiFetch(`/api/requests/my/${userId}`);
       const data = await res.json();
       setMyRequests(data.requests || []);
     } catch (e) {
@@ -506,7 +553,7 @@ export default function App() {
     }
     setLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/requests/${requestId}/respond`, {
+      const res = await apiFetch(`/api/requests/${requestId}/respond`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ helper_id: userId }),
@@ -537,7 +584,7 @@ export default function App() {
   const completeRequest = async (requestId) => {
     setLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/requests/${requestId}/complete`, {
+      const res = await apiFetch(`/api/requests/${requestId}/complete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ user_id: userId }),
@@ -565,7 +612,7 @@ export default function App() {
     }
     setLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/requests/${reviewRequestId}/review`, {
+      const res = await apiFetch(`/api/requests/${reviewRequestId}/review`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -591,7 +638,7 @@ export default function App() {
   // ===== Партнёры =====
   const openVenue = async (ownerId) => {
     try {
-      const res = await fetch(`${API_URL}/api/partners/by-user/${ownerId}`);
+      const res = await apiFetch(`/api/partners/by-user/${ownerId}`);
       const data = await res.json();
       if (data.partner) {
         setVenueData(data.partner);
@@ -610,7 +657,7 @@ export default function App() {
   const loadMyPartner = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/partners/my/${userId}`);
+      const res = await apiFetch(`/api/partners/my/${userId}`);
       const data = await res.json();
       setPartnerInfo(data.partner || null);
       setPartnerStatus(data.status || 'none');
@@ -633,7 +680,7 @@ export default function App() {
     }
     setLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/partners/apply`, {
+      const res = await apiFetch('/api/partners/apply', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -698,7 +745,7 @@ export default function App() {
 
   const sendReport = async (requestId, reason) => {
     try {
-      const res = await fetch(`${API_URL}/api/requests/${requestId}/report`, {
+      const res = await apiFetch(`/api/requests/${requestId}/report`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reporter_id: userId, reason: reason || '' }),
@@ -822,11 +869,11 @@ ${filteredForMap
             </TouchableOpacity>
           )}
 
-          <TouchableOpacity style={styles.linkButton} onPress={() => askPhone(null)}>
-            <Text style={styles.linkButtonText}>
-              📞 {userPhone ? `Номер для связи: ${userPhone} · изменить` : 'Указать номер для связи'}
-            </Text>
-          </TouchableOpacity>
+          {!userPhone && (
+            <TouchableOpacity style={styles.linkButton} onPress={() => askPhone(null)}>
+              <Text style={styles.linkButtonText}>📞 Указать номер для связи</Text>
+            </TouchableOpacity>
+          )}
 
           <TouchableOpacity style={styles.donateButton} onPress={donate}>
             <Text style={styles.donateButtonText}>💛 Помощь проекту</Text>
