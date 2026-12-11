@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import {
   StyleSheet,
   Text,
@@ -99,6 +99,7 @@ export default function App() {
   const [pickerCenter, setPickerCenter] = useState({ lat: 47.1164, lng: 51.9126 });
   const [browseViewMode, setBrowseViewMode] = useState('list');
   const [mapCategoryFilter, setMapCategoryFilter] = useState('all');
+  const [browseCenter, setBrowseCenter] = useState({ lat: 47.1164, lng: 51.9126 });
   const [reviewModalVisible, setReviewModalVisible] = useState(false);
   const [reviewRequestId, setReviewRequestId] = useState(null);
   const [reviewToUserId, setReviewToUserId] = useState(null);
@@ -565,8 +566,10 @@ export default function App() {
           phone: data.requester?.phone || null,
           title: adTitle || '',
         };
-        setContacts({ ...contacts, [requestId]: info });
-        setRespondedIds([...respondedIds, requestId]);
+        // Функциональные обновления: прежние отклики не теряются,
+        // даже если отклик продолжился после ввода номера
+        setContacts((prev) => ({ ...prev, [requestId]: info }));
+        setRespondedIds((prev) => (prev.includes(requestId) ? prev : [...prev, requestId]));
         setContact(info);
       } else if (data.code === 'PHONE_REQUIRED') {
         setLoading(false);
@@ -782,34 +785,67 @@ export default function App() {
 
   // ===== HTML карт =====
 
-  const pickerHtml = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1.0"><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" /><style>#map{height:100vh;width:100vw;margin:0;padding:0;}</style></head><body style="margin:0;padding:0;"><div id="map"></div><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script><script>
+  // Плитки OpenStreetMap и обязательная подпись «© OpenStreetMap»
+  const OSM_TILES_JS =
+    "L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; <a href=\"https://www.openstreetmap.org/copyright\">OpenStreetMap</a>'}).addTo(map);map.attributionControl.setPrefix(false);";
+
+  const mapHead =
+    '<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1.0"><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" /><style>#map{height:100vh;width:100vw;margin:0;padding:0;}</style></head><body style="margin:0;padding:0;"><div id="map"></div><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script><script>';
+
+  // Карта выбора места строится один раз при открытии окна
+  const pickerSource = useMemo(
+    () => ({
+      html: `${mapHead}
 var map=L.map('map').setView([${pickerCenter.lat},${pickerCenter.lng}],15);
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+${OSM_TILES_JS}
 var marker=L.marker([${pickerCenter.lat},${pickerCenter.lng}],{draggable:true}).addTo(map);
 var me=null;
 function sendCoords(lat,lng){window.ReactNativeWebView.postMessage(JSON.stringify({lat:lat,lng:lng}));}
 function goTo(lat,lng){map.setView([lat,lng],16);marker.setLatLng([lat,lng]);if(me){me.setLatLng([lat,lng]);}else{me=L.circleMarker([lat,lng],{radius:8,color:'#fff',weight:3,fillColor:'#1E88E5',fillOpacity:1}).addTo(map);}sendCoords(lat,lng);}
 marker.on('dragend',function(e){var pos=marker.getLatLng();sendCoords(pos.lat,pos.lng);});
 map.on('click',function(e){marker.setLatLng(e.latlng);sendCoords(e.latlng.lat,e.latlng.lng);});
-</script></body></html>`;
-
-  const filteredForMap = requests.filter(
-    (r) => mapCategoryFilter === 'all' || r.category === mapCategoryFilter
+</script></body></html>`,
+    }),
+    [pickerCenter]
   );
-  const browseHtml = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1.0"><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" /><style>#map{height:100vh;width:100vw;margin:0;padding:0;}</style></head><body style="margin:0;padding:0;"><div id="map"></div><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script><script>
-var map=L.map('map').setView([${userLat},${userLng}],13);
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
-var me=${myDotJs(userLat, userLng)}.bindPopup('Вы здесь');
+
+  // Карта объявлений строится один раз при переключении на «Карта».
+  // Фильтр и ➤ меняют только булавки и положение, без перезагрузки страницы.
+  const browseSource = useMemo(
+    () => ({
+      html: `${mapHead}
+var map=L.map('map').setView([${browseCenter.lat},${browseCenter.lng}],13);
+${OSM_TILES_JS}
+var me=${myDotJs(browseCenter.lat, browseCenter.lng)}.bindPopup('Вы здесь');
+var pins=L.layerGroup().addTo(map);
 function goTo(lat,lng){map.setView([lat,lng],15);me.setLatLng([lat,lng]);}
-${filteredForMap
-  .map(
-    (r) =>
-      `L.marker([${r.lat},${r.lng}]).addTo(map).bindPopup(${JSON.stringify(
-        r.title + (r.address ? ' — ' + r.address : '')
-      )});`
-  )
-  .join('')}
-</script></body></html>`;
+function setPins(list){pins.clearLayers();list.forEach(function(p){L.marker([p.lat,p.lng]).addTo(pins).bindPopup(p.label);});}
+</script></body></html>`,
+    }),
+    [browseCenter]
+  );
+
+  const mapPins = requests
+    .filter((r) => mapCategoryFilter === 'all' || r.category === mapCategoryFilter)
+    .filter((r) => r.lat != null && r.lng != null)
+    .map((r) => ({
+      lat: Number(r.lat),
+      lng: Number(r.lng),
+      label: r.title + (r.address ? ' — ' + r.address : ''),
+    }));
+
+  const pushPinsToMap = () => {
+    if (browseMapRef.current) {
+      browseMapRef.current.injectJavaScript(
+        `if(window.setPins){setPins(${JSON.stringify(mapPins)});}true;`
+      );
+    }
+  };
+
+  // Обновляем булавки при смене фильтра или списка объявлений
+  useEffect(() => {
+    if (browseViewMode === 'map') pushPinsToMap();
+  }, [requests, mapCategoryFilter, browseViewMode]);
 
   return (
     <View style={styles.container}>
@@ -1011,7 +1047,7 @@ ${filteredForMap
             <WebView
               ref={pickerMapRef}
               style={{ flex: 1 }}
-              source={{ html: pickerHtml }}
+              source={pickerSource}
               onMessage={(event) => {
                 const data = JSON.parse(event.nativeEvent.data);
                 setUserLat(data.lat);
@@ -1253,7 +1289,10 @@ ${filteredForMap
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.viewModeButton, browseViewMode === 'map' && styles.viewModeButtonActive]}
-              onPress={() => setBrowseViewMode('map')}
+              onPress={() => {
+                if (browseViewMode !== 'map') setBrowseCenter({ lat: userLat, lng: userLng });
+                setBrowseViewMode('map');
+              }}
             >
               <Text style={[styles.viewModeText, browseViewMode === 'map' && styles.viewModeTextActive]}>🗺️ Карта</Text>
             </TouchableOpacity>
@@ -1357,7 +1396,8 @@ ${filteredForMap
                 <WebView
                   ref={browseMapRef}
                   style={{ flex: 1 }}
-                  source={{ html: browseHtml }}
+                  source={browseSource}
+                  onLoadEnd={pushPinsToMap}
                 />
                 <TouchableOpacity style={styles.locateButton} onPress={browseGoToMe}>
                   <Text style={styles.locateButtonText}>➤</Text>
