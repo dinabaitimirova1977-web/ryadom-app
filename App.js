@@ -58,6 +58,8 @@ const loginErrorText = (data, fallback) => {
 
 // ===== Связь по телефону =====
 const phoneDigits = (phone) => String(phone || '').replace(/\D/g, '');
+// Код места от карт вида «4VJ9+RMR» — не адрес, такое не показываем
+const isPlusCode = (s) => /^[23456789CFGHJMPQRVWX]{2,8}\+[23456789CFGHJMPQRVWX]{0,3}/i.test(String(s || '').trim());
 
 const openWhatsApp = (phone, adTitle) => {
   const text = adTitle
@@ -80,7 +82,7 @@ export default function App() {
   const [userId, setUserId] = useState(null);
   const [userName, setUserName] = useState('');
   const [appleAvailable, setAppleAvailable] = useState(false);
-
+    
   const [category, setCategory] = useState('food');
   const [requestType, setRequestType] = useState('need');
   const [title, setTitle] = useState('');
@@ -106,8 +108,16 @@ export default function App() {
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState('');
   const [profileVisible, setProfileVisible] = useState(false);
+  const [myProfile, setMyProfile] = useState(null);
+  const [nameInput, setNameInput] = useState('');
   const [profileData, setProfileData] = useState(null);
   const [profileReviews, setProfileReviews] = useState([]);
+  const [helperPick, setHelperPick] = useState(null); // запрос, для которого выбираем «Кто вам помог?»
+    const [mapFull, setMapFull] = useState(false);
+  const fullMapRef = useRef(null);
+  // Куда ведёт верхняя кнопка «Назад» с каждого экрана
+  const BACK_TO = { neederChoice: 'role', createRequest: 'role', myRequests: 'createRequest', browseRequests: 'role', partner: 'role', browseOffers: 'neederChoice' };
+  const goBack = () => setStep(BACK_TO[step] || 'role');
   const [venueVisible, setVenueVisible] = useState(false);
   const [cafesOnly, setCafesOnly] = useState(false);
   const [venueData, setVenueData] = useState(null);
@@ -315,18 +325,85 @@ export default function App() {
     setLoading(false);
   };
 
+  // Профиль другого пользователя: район, уровень доверия, рейтинг, отзывы. Телефона здесь нет.
   const openProfile = async (targetUserId) => {
+    if (!targetUserId) return;
     try {
-      const resUser = await apiFetch(`/api/users/${targetUserId}`);
-      const dataUser = await resUser.json();
-      const resReviews = await apiFetch(`/api/requests/reviews/${targetUserId}`);
-      const dataReviews = await resReviews.json();
-      setProfileData(dataUser.user || null);
-      setProfileReviews(dataReviews.reviews || []);
+      let p = null;
+      const resProfile = await apiFetch(`/api/users/${targetUserId}/profile`);
+      if (resProfile.ok) {
+        const dataProfile = await resProfile.json();
+        p = dataProfile.profile || dataProfile.user || dataProfile;
+      } else {
+        const resUser = await apiFetch(`/api/users/${targetUserId}`);
+        const dataUser = await resUser.json();
+        p = dataUser.user || null;
+      }
+      let reviews = [];
+      try {
+        const resReviews = await apiFetch(`/api/requests/reviews/${targetUserId}`);
+        const dataReviews = await resReviews.json();
+        reviews = dataReviews.reviews || [];
+      } catch (e) {}
+      setProfileData(p);
+      setProfileReviews(reviews);
       setProfileVisible(true);
     } catch (e) {
       Alert.alert('Ошибка сети', e.message);
     }
+  };
+
+  // ===== Мой профиль =====
+  const DISTRICTS = ['Самал', 'Нурсая', 'Авангард', 'Жилгородок', 'Химпоселок', 'Привокзальный', 'Балыкшы', 'Береке', 'Акжайык', 'Ракуша'];
+
+  const trustLevel = (helped, rating) => {
+    if (helped >= 5 && rating >= 4.5) return { label: 'Надёжный сосед', icon: '🏅', color: '#2E7D32' };
+    if (helped >= 1) return { label: 'Сосед', icon: '🏡', color: '#1565C0' };
+    return { label: 'Новичок', icon: '🌱', color: '#777' };
+  };
+
+  const loadMyProfile = async () => {
+    setLoading(true);
+    try {
+      const res = await apiFetch(`/api/users/${userId}/profile`);
+      const data = await res.json();
+      const p = data.profile || data.user || data;
+      setMyProfile(p);
+      setNameInput(p.name || '');
+    } catch (e) {
+      Alert.alert('Ошибка сети', e.message);
+    }
+    setLoading(false);
+  };
+
+  const openMyProfile = () => {
+    setMyProfile(null);
+    setStep('myProfile');
+    loadMyProfile();
+  };
+
+  const saveProfile = async (changes) => {
+    setLoading(true);
+    try {
+      const res = await apiFetch(`/api/users/${userId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(changes),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        if (changes.name) {
+          setUserName(changes.name);
+          await AsyncStorage.setItem('userName', changes.name);
+        }
+        await loadMyProfile();
+      } else {
+        Alert.alert('Ошибка', data.error || 'Не удалось сохранить');
+      }
+    } catch (e) {
+      Alert.alert('Ошибка сети', e.message);
+    }
+    setLoading(false);
   };
 
   const donate = () => {
@@ -337,14 +414,22 @@ export default function App() {
   };
   const deleteAccount = () => {
     Alert.alert(
-      'Удалить аккаунт',
-      'Это действие необратимо. Все ваши данные будут удалены.',
+      'Удалить аккаунт?',
+      'Все ваши запросы, отклики и отзывы будут удалены. Если хотите просто выйти, нажмите «Выйти».',
       [
         { text: 'Отмена', style: 'cancel' },
         {
-          text: 'Удалить',
+          text: 'Да, удалить',
           style: 'destructive',
-          onPress: async () => {
+          onPress: () => Alert.alert(
+            'Точно удалить?',
+            'Это последний шаг. Вернуть аккаунт будет нельзя.',
+            [
+              { text: 'Нет, оставить', style: 'cancel' },
+              {
+                text: 'Удалить навсегда',
+                style: 'destructive',
+                onPress: async () => {
             try {
               const res = await apiFetch(`/api/users/${userId}`, { method: 'DELETE' });
               if (res.ok) {
@@ -360,7 +445,10 @@ export default function App() {
             } catch (e) {
               Alert.alert('Ошибка сети', e.message);
             }
-          },
+                },
+              },
+            ]
+          ),
         },
       ]
     );
@@ -396,7 +484,7 @@ export default function App() {
       const results = await Location.reverseGeocodeAsync({ latitude: lat, longitude: lng });
       const a = results && results[0];
       if (!a) return;
-      const parts = [a.district, a.street || a.name].filter(Boolean);
+            const parts = [a.district, a.street || a.name].filter((p) => p && !isPlusCode(p));
       const text = [...new Set(parts)].join(', ');
       if (text) setAddress(text);
     } catch (e) {
@@ -547,9 +635,43 @@ export default function App() {
     setLoading(false);
   };
 
-  const respondToRequest = async (requestId, adTitle) => {
+    // Отклики и номера соседей запоминаем на телефоне:
+  // после перезапуска нельзя откликнуться второй раз, и «Связаться» остаётся
+  const savedLoadedRef = useRef(false);
+  useEffect(() => {
+    if (!userId) return;
+    savedLoadedRef.current = false;
+    Promise.all([
+      AsyncStorage.getItem(`respondedIds_${userId}`),
+      AsyncStorage.getItem(`contacts_${userId}`),
+    ])
+      .then(([ids, cts]) => {
+        setRespondedIds(ids ? JSON.parse(ids) : []);
+        setContacts(cts ? JSON.parse(cts) : {});
+      })
+      .catch(() => {})
+      .finally(() => { savedLoadedRef.current = true; });
+  }, [userId]);
+
+  useEffect(() => {
+    if (!userId || !savedLoadedRef.current) return;
+    AsyncStorage.setItem(`respondedIds_${userId}`, JSON.stringify(respondedIds)).catch(() => {});
+    AsyncStorage.setItem(`contacts_${userId}`, JSON.stringify(contacts)).catch(() => {});
+  }, [respondedIds, contacts, userId]);
+
+  const isMine = (item) => String(item.user_id) === String(userId);
+
+  const respondToRequest = async (requestId, adTitle, ownerId) => {
+    if (ownerId != null && String(ownerId) === String(userId)) {
+      Alert.alert('Это ваше объявление', 'На своё объявление откликнуться нельзя.');
+      return;
+    }
+    if (respondedIds.includes(requestId)) {
+      Alert.alert('Вы уже откликнулись', 'Повторно откликаться не нужно — сосед уже видит ваш отклик.');
+      return;
+    }
     if (!userPhoneRef.current) {
-      askPhone(() => respondToRequest(requestId, adTitle));
+      askPhone(() => respondToRequest(requestId, adTitle, ownerId));
       return;
     }
     setLoading(true);
@@ -573,7 +695,7 @@ export default function App() {
         setContact(info);
       } else if (data.code === 'PHONE_REQUIRED') {
         setLoading(false);
-        askPhone(() => respondToRequest(requestId, adTitle));
+        askPhone(() => respondToRequest(requestId, adTitle, ownerId));
         return;
       } else {
         Alert.alert('Ошибка', data.error || 'Не удалось откликнуться');
@@ -584,7 +706,17 @@ export default function App() {
     setLoading(false);
   };
 
-  const completeRequest = async (requestId) => {
+  const openReview = (requestId, toUserId) => {
+    if (!toUserId || String(toUserId) === String(userId)) return; // отзыв самому себе не оставляем
+    setReviewRequestId(requestId);
+    setReviewToUserId(toUserId);
+    setReviewRating(5);
+    setReviewComment('');
+    setReviewModalVisible(true);
+  };
+
+  // Завершить запрос. Отзыв открывается, только если известно, кого оценивать.
+  const completeRequest = async (requestId, toUserId) => {
     setLoading(true);
     try {
       const res = await apiFetch(`/api/requests/${requestId}/complete`, {
@@ -594,12 +726,8 @@ export default function App() {
       });
       const data = await res.json();
       if (data.success) {
-        setReviewRequestId(requestId);
-        setReviewRating(5);
-        setReviewComment('');
-        setReviewModalVisible(true);
+        openReview(requestId, toUserId);
         loadMyRequests();
-        loadRequests();
       } else {
         Alert.alert('Ошибка', data.error || 'Не удалось завершить заявку');
       }
@@ -608,6 +736,54 @@ export default function App() {
     }
     setLoading(false);
   };
+  // «Кто вам помог?» — выбран человек из откликнувшихся
+  const chooseHelper = async (request, helperId) => {
+    setHelperPick(null);
+    setLoading(true);
+    try {
+      const res = await apiFetch(`/api/requests/${request.id}/helper`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: userId, helper_id: helperId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success !== false) {
+        loadMyRequests();
+        setLoading(false);
+        openReview(request.id, helperId);
+        return;
+      }
+      Alert.alert('Ошибка', data.error || 'Не удалось отметить, кто помог');
+    } catch (e) {
+      Alert.alert('Ошибка сети', e.message);
+    }
+    setLoading(false);
+  };
+
+  // Кнопка «Помощь оказана» / «Отдано» в «Моих запросах»
+  const finishMyRequest = (r) => {
+    const unique = [];
+    (r.responses || []).forEach((resp) => {
+      if (resp.helper_id && !unique.some((u) => String(u.helper_id) === String(resp.helper_id))) unique.push(resp);
+    });
+    if (r.type === 'offer') {
+      // Я отдавал(а): помощник здесь — я сам, отзыв мне оставит тот, кто взял
+      Alert.alert('Отдано?', 'Отметить объявление как завершённое?', [
+        { text: 'Отмена', style: 'cancel' },
+        { text: 'Да, отдано', onPress: () => completeRequest(r.id, null) },
+      ]);
+      return;
+    }
+    if (unique.length === 0) {
+      Alert.alert('Помощь оказана?', 'На запрос никто не откликался в приложении. Просто завершить его?', [
+        { text: 'Отмена', style: 'cancel' },
+        { text: 'Завершить', onPress: () => completeRequest(r.id, null) },
+      ]);
+      return;
+    }
+    setHelperPick({ ...r, uniqueResponses: unique });
+  };
+
   const submitReview = async () => {
     if (!reviewToUserId) {
       setReviewModalVisible(false);
@@ -731,7 +907,7 @@ export default function App() {
     ) : null;
 
   const renderAddress = (item) =>
-    item.address ? <Text style={styles.addressText}>📍 {item.address}</Text> : null;
+        item.address && !isPlusCode(item.address) ? <Text style={styles.addressText}>📍 {item.address}</Text> : null;
 
   // Кнопки «WhatsApp» и «Позвонить»
   const renderContactButtons = (phone, adTitle) =>
@@ -849,6 +1025,11 @@ function setPins(list){pins.clearLayers();list.forEach(function(p){L.marker([p.l
 
   return (
     <View style={styles.container}>
+          {!['phone', 'role', 'myProfile'].includes(step) && (
+        <TouchableOpacity style={styles.topBack} onPress={goBack}>
+          <Text style={styles.backButtonText}>← Назад</Text>
+        </TouchableOpacity>
+      )}
       <Text style={styles.title}>Рядом</Text>
       <Text style={styles.subtitle}>Помогаем соседям</Text>
 
@@ -877,6 +1058,12 @@ function setPins(list){pins.clearLayers();list.forEach(function(p){L.marker([p.l
 
       {step === 'role' && (
         <>
+          <TouchableOpacity style={styles.profileChip} onPress={openMyProfile}>
+            <View style={styles.avatarSmall}>
+              <Text style={styles.avatarSmallText}>{(userName || '?').trim().charAt(0).toUpperCase()}</Text>
+            </View>
+            <Text style={styles.profileChipText}>Мой профиль</Text>
+          </TouchableOpacity>
           <Text style={styles.welcome}>Добро пожаловать, {userName}!</Text>
           <Text style={styles.question}>Кто вы?</Text>
 
@@ -985,19 +1172,22 @@ function setPins(list){pins.clearLayers();list.forEach(function(p){L.marker([p.l
             </Text>
           )}
 
+                    <Text style={styles.fieldLabel}>{requestType === 'offer' ? 'Что отдаёте' : 'Что нужно'}</Text>
           <TextInput
             style={styles.input}
-            placeholder="Коротко, что нужно"
+            placeholder={requestType === 'offer' ? 'Например: детская куртка' : 'Например: продукты на неделю'}
             value={title}
             onChangeText={setTitle}
           />
+          <Text style={styles.fieldLabel}>Подробности</Text>
           <TextInput
             style={[styles.input, { height: 80 }]}
-            placeholder="Подробности (необязательно)"
+            placeholder="Необязательно"
             value={description}
             onChangeText={setDescription}
             multiline
           />
+          <Text style={styles.fieldLabel}>Где</Text>
           <TextInput
             style={[styles.input, { marginBottom: 4 }]}
             placeholder="Микрорайон и улица, например: Нурсая, ул. Сатпаева"
@@ -1064,6 +1254,20 @@ function setPins(list){pins.clearLayers();list.forEach(function(p){L.marker([p.l
         </View>
       </Modal>
 
+      {/* Карта объявлений на весь экран */}
+      <Modal visible={mapFull} animationType="slide">
+        <View style={{ flex: 1 }}>
+          <WebView
+            ref={fullMapRef}
+                        style={{ flex: 1, marginTop: 50 }}
+            source={browseSource}
+            onLoadEnd={() => fullMapRef.current && fullMapRef.current.injectJavaScript(`if(window.setPins){setPins(${JSON.stringify(mapPins)});}true;`)}
+          />
+          <TouchableOpacity style={styles.closeMapButton} onPress={() => setMapFull(false)}>
+            <Text style={styles.closeMapText}>✕ Закрыть</Text>
+          </TouchableOpacity>
+        </View>
+      </Modal>
       {/* Номер телефона для связи */}
       <Modal visible={phoneModalVisible} animationType="slide" transparent={true}>
         <View style={styles.modalBackdrop}>
@@ -1165,16 +1369,91 @@ function setPins(list){pins.clearLayers();list.forEach(function(p){L.marker([p.l
         </View>
       </Modal>
 
-      <Modal visible={profileVisible} animationType="slide" transparent={true}>
+      {/* Кто вам помог? */}
+      <Modal visible={!!helperPick} animationType="slide" transparent={true}>
         <View style={styles.modalBackdrop}>
           <View style={[styles.modalCard, { maxHeight: '80%' }]}>
-            {profileData && (
+            {helperPick && (
               <>
-                <Text style={styles.question}>{profileData.name}</Text>
-                <Text style={{ fontSize: 18, marginBottom: 16 }}>
-                  ⭐ {profileData.rating ? Number(profileData.rating).toFixed(1) : '0.0'} ({profileData.reviews_count || 0} отзывов)
+                <Text style={[styles.welcome, { textAlign: 'left' }]}>Кто вам помог?</Text>
+                <Text style={styles.requestDesc}>
+                  Выберите соседа. Ему засчитается помощь, и вы сможете оставить отзыв.
                 </Text>
                 <ScrollView style={{ maxHeight: 300 }}>
+                  {helperPick.uniqueResponses.map((resp) => (
+                    <TouchableOpacity
+                      key={resp.helper_id}
+                      style={styles.helperOption}
+                      disabled={loading}
+                      onPress={() => chooseHelper(helperPick, resp.helper_id)}>
+                      <View style={styles.avatarSmall}>
+                        <Text style={styles.avatarSmallText}>
+                          {(resp.helper_name || '?').trim().charAt(0).toUpperCase()}
+                        </Text>
+                      </View>
+                      <Text style={styles.helperOptionText} numberOfLines={1} ellipsizeMode="tail">{resp.helper_name || 'Сосед'}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+                <TouchableOpacity
+                  style={{ marginTop: 10, alignItems: 'center', padding: 8 }}
+                  onPress={() => {
+                    const id = helperPick.id;
+                    setHelperPick(null);
+                    completeRequest(id, null);
+                  }}>
+                  <Text style={styles.linkButtonText}>Помог кто-то другой — просто завершить</Text>
+                </TouchableOpacity>
+              </>
+            )}
+            <TouchableOpacity
+              style={{ marginTop: 8, alignItems: 'center' }}
+              onPress={() => setHelperPick(null)}>
+              <Text style={{ color: '#999' }}>Отмена</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Профиль другого пользователя */}
+      <Modal visible={profileVisible} animationType="slide" transparent={true}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { maxHeight: '85%' }]}>
+            {profileData && (() => {
+              const pName = profileData.name || 'Сосед';
+              const pRating = Number(profileData.rating || 0);
+              const pReviews = Number(profileData.reviews_count || profileReviews.length || 0);
+                        const pHelped = Number(profileData.helped ?? profileData.helped_count ?? profileData.times_helped ?? 0);
+              const pTrust = trustLevel(pHelped, pRating);
+              return (
+                <View style={{ alignItems: 'center' }}>
+                  <View style={styles.avatarBig}>
+                    <Text style={styles.avatarBigText}>{pName.trim().charAt(0).toUpperCase()}</Text>
+                  </View>
+                  <Text style={[styles.welcome, { marginTop: 10 }]}>{pName}</Text>
+                  <View style={[styles.trustBadge, { borderColor: pTrust.color }]}>
+                    <Text style={{ color: pTrust.color, fontWeight: 'bold' }}>{pTrust.icon} {pTrust.label}</Text>
+                  </View>
+                  {profileData.district ? (
+                    <Text style={[styles.requestDesc, { marginTop: -6 }]}>📍 {profileData.district}</Text>
+                  ) : null}
+                  <View style={styles.statsRow}>
+                    <View style={styles.statBox}>
+                      <Text style={styles.statNumber}>{pHelped}</Text>
+                      <Text style={styles.statLabel}>помог(ла)</Text>
+                    </View>
+                    <View style={styles.statBox}>
+                      <Text style={styles.statNumber}>⭐ {pRating.toFixed(1)}</Text>
+                      <Text style={styles.statLabel}>{pReviews} отзывов</Text>
+                    </View>
+                  </View>
+                  <Text style={[styles.fieldLabel, { marginTop: 10 }]}>Отзывы</Text>
+                </View>
+              );
+            })()}
+            {profileData && (
+              <>
+                <ScrollView style={{ maxHeight: 260 }}>
                   {profileReviews.length === 0 ? (
                     <Text style={styles.emptyText}>Отзывов пока нет</Text>
                   ) : (
@@ -1198,6 +1477,110 @@ function setPins(list){pins.clearLayers();list.forEach(function(p){L.marker([p.l
         </View>
       </Modal>
 
+      {step === 'myProfile' && (
+        <ScrollView style={{ width: '100%' }}>
+                    <View style={styles.topRow}>
+            <TouchableOpacity style={styles.topBack} onPress={() => setStep('role')}>
+              <Text style={styles.backButtonText}>← Назад</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.topBack} onPress={logout}>
+              <Text style={{ color: '#999', fontSize: 15 }}>Выйти</Text>
+            </TouchableOpacity>
+          </View>
+
+          {!myProfile ? (
+            <Text style={styles.emptyText}>{loading ? 'Загрузка...' : 'Не удалось загрузить профиль'}</Text>
+          ) : (() => {
+            const name = myProfile.name || userName || 'Пользователь';
+            const rating = Number(myProfile.rating || 0);
+            const reviewsCount = Number(myProfile.reviews_count || 0);
+                          const helped = Number(myProfile.helped ?? myProfile.helped_count ?? myProfile.times_helped ?? 0);
+              const asked = Number(myProfile.received ?? myProfile.requests_count ?? 0);
+            const trust = trustLevel(helped, rating);
+            const canSetName = myProfile.name_set === false;
+            return (
+              <View style={{ alignItems: 'center' }}>
+                <View style={styles.avatarBig}>
+                  <Text style={styles.avatarBigText}>{name.trim().charAt(0).toUpperCase()}</Text>
+                </View>
+                <Text style={[styles.welcome, { marginTop: 10 }]}>{name}</Text>
+                <View style={[styles.trustBadge, { borderColor: trust.color }]}>
+                  <Text style={{ color: trust.color, fontWeight: 'bold' }}>{trust.icon} {trust.label}</Text>
+                </View>
+
+                <View style={styles.statsRow}>
+                  <View style={styles.statBox}>
+                    <Text style={styles.statNumber}>{helped}</Text>
+                    <Text style={styles.statLabel}>помог(ла)</Text>
+                  </View>
+                  <View style={styles.statBox}>
+                    <Text style={styles.statNumber}>⭐ {rating.toFixed(1)}</Text>
+                    <Text style={styles.statLabel}>{reviewsCount} отзывов</Text>
+                  </View>
+                  <View style={styles.statBox}>
+                    <Text style={styles.statNumber}>{asked}</Text>
+                    <Text style={styles.statLabel}>получил(а)</Text>
+                  </View>
+                </View>
+
+                {canSetName && (
+                  <View style={{ width: '100%', marginTop: 8 }}>
+                    <Text style={styles.fieldLabel}>Ваше имя (можно задать один раз)</Text>
+                    <TextInput style={styles.input} value={nameInput} onChangeText={setNameInput} placeholder="Как вас зовут" />
+                    <TouchableOpacity
+                      style={styles.button}
+                      disabled={loading}
+                      onPress={() => {
+                        const n = nameInput.trim();
+                        if (n.length < 2) { Alert.alert('Имя', 'Введите имя'); return; }
+                        Alert.alert('Сохранить имя?', `«${n}» — изменить потом будет нельзя.`, [
+                          { text: 'Отмена', style: 'cancel' },
+                          { text: 'Сохранить', onPress: () => saveProfile({ name: n }) },
+                        ]);
+                      }}>
+                      <Text style={styles.buttonText}>Сохранить имя</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+
+                <Text style={[styles.fieldLabel, { marginTop: 16 }]}>Ваш район</Text>
+                <View style={styles.districtWrap}>
+                  {DISTRICTS.map((d) => {
+                    const active = myProfile.district === d;
+                    return (
+                      <TouchableOpacity
+                        key={d}
+                        style={[styles.districtChip, active && styles.districtChipActive]}
+                        disabled={loading || active}
+                        onPress={() => saveProfile({ district: d })}>
+                        <Text style={[styles.districtChipText, active && { color: '#fff' }]}>{d}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <Text style={[styles.fieldLabel, { marginTop: 16 }]}>Номер для связи</Text>
+                {userPhone ? (
+                  <Text style={{ fontSize: 16, marginBottom: 4 }}>📞 {userPhone}</Text>
+                ) : (
+                  <TouchableOpacity style={styles.linkButton} onPress={() => askPhone(null)}>
+                    <Text style={styles.linkButtonText}>📞 Указать номер</Text>
+                  </TouchableOpacity>
+                )}
+                <Text style={styles.hintText}>
+                  Номер видят только те, с кем вы договорились о помощи. Сменить номер можно через поддержку.
+                </Text>
+
+                
+                <TouchableOpacity style={styles.deleteLink} onPress={deleteAccount}>
+                  <Text style={styles.deleteLinkText}>Удалить аккаунт</Text>
+                </TouchableOpacity>
+              </View>
+            );
+          })()}
+        </ScrollView>
+      )}
+
       {step === 'myRequests' && (
         <ScrollView style={{ width: '100%' }}>
           <Text style={styles.question}>Мои запросы</Text>
@@ -1219,7 +1602,9 @@ function setPins(list){pins.clearLayers();list.forEach(function(p){L.marker([p.l
               {renderAddress(r)}
 
               {r.responses && r.responses.length > 0 ? (
-                r.responses.map((resp) => (
+                r.responses
+                  .filter((resp, i, arr) => arr.findIndex((x) => String(x.helper_id) === String(resp.helper_id)) === i)
+                  .map((resp) => (
                   <View key={resp.id} style={styles.responseItem}>
                     <Text style={styles.responseText}>
                       🧑 <Text onPress={() => openProfile(resp.helper_id)} style={{ textDecorationLine: 'underline' }}>{resp.helper_name}</Text> откликнулся
@@ -1241,29 +1626,13 @@ function setPins(list){pins.clearLayers();list.forEach(function(p){L.marker([p.l
               ) : (
                 <TouchableOpacity
                   style={styles.helpButton}
-                  onPress={() => {
-                    const helperId = r.responses && r.responses.length > 0 ? r.responses[0].helper_id : null;
-                    setReviewToUserId(helperId);
-                    completeRequest(r.id);
-                  }}
+                  onPress={() => finishMyRequest(r)}
                   disabled={loading}>
-                  <Text style={styles.helpButtonText}>Помощь оказана</Text>
+                  <Text style={styles.helpButtonText}>{r.type === 'offer' ? 'Отдано' : 'Помощь оказана'}</Text>
                 </TouchableOpacity>
               )}
             </View>
           ))}
-          <TouchableOpacity
-            style={styles.logoutButton}
-            onPress={logout}>
-            <Text style={styles.logoutButtonText}>Выйти</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.deleteButton}
-            onPress={deleteAccount}>
-            <Text style={styles.deleteButtonText}>Удалить аккаунт</Text>
-          </TouchableOpacity>
-
           <TouchableOpacity
             style={styles.backButton}
             onPress={() => setStep('createRequest')}>
@@ -1331,7 +1700,9 @@ function setPins(list){pins.clearLayers();list.forEach(function(p){L.marker([p.l
                     {r.distance_km ? `${Number(r.distance_km).toFixed(1)} км` : ''}
                   </Text>
 
-                  {respondedIds.includes(r.id) ? (
+                  {isMine(r) ? (
+                    <Text style={styles.hintText}>Это ваше объявление</Text>
+                  ) : respondedIds.includes(r.id) ? (
                     <>
                       <Text style={styles.respondedText}>✓ Вы откликнулись</Text>
                       {contacts[r.id] && (
@@ -1341,23 +1712,15 @@ function setPins(list){pins.clearLayers();list.forEach(function(p){L.marker([p.l
                           <Text style={styles.helpButtonText}>Связаться</Text>
                         </TouchableOpacity>
                       )}
-                      {r.status !== 'completed' && (
-                        <TouchableOpacity
-                          style={styles.helpButton}
-                          onPress={() => {
-                            setReviewToUserId(r.user_id);
-                            completeRequest(r.id);
-                          }}
-                          disabled={loading}>
-                          <Text style={styles.helpButtonText}>Помощь оказана</Text>
-                        </TouchableOpacity>
-                      )}
+                      <Text style={styles.hintText}>
+                        Когда поможете, сосед сам отметит вас в приложении, и вам засчитается помощь.
+                      </Text>
                     </>
                   ) : (
                     <>
                       <TouchableOpacity
                         style={styles.helpButton}
-                        onPress={() => respondToRequest(r.id, r.title)}
+                        onPress={() => respondToRequest(r.id, r.title, r.user_id)}
                         disabled={loading}>
                         <Text style={styles.helpButtonText}>Помочь</Text>
                       </TouchableOpacity>
@@ -1403,20 +1766,11 @@ function setPins(list){pins.clearLayers();list.forEach(function(p){L.marker([p.l
                   <Text style={styles.locateButtonText}>➤</Text>
                 </TouchableOpacity>
               </View>
+                            <TouchableOpacity style={[styles.mapButton, { marginTop: -6, marginBottom: 12 }]} onPress={() => setMapFull(true)}>
+                <Text style={styles.mapButtonText}>⛶ Карта на весь экран</Text>
+              </TouchableOpacity>
             </>
           )}
-
-          <TouchableOpacity
-            style={styles.logoutButton}
-            onPress={logout}>
-            <Text style={styles.logoutButtonText}>Выйти</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.deleteButton}
-            onPress={deleteAccount}>
-            <Text style={styles.deleteButtonText}>Удалить аккаунт</Text>
-          </TouchableOpacity>
 
           <TouchableOpacity
             style={styles.backButton}
@@ -1599,7 +1953,9 @@ function setPins(list){pins.clearLayers();list.forEach(function(p){L.marker([p.l
                 {o.distance_km ? `${Number(o.distance_km).toFixed(1)} км` : ''}
               </Text>
 
-              {respondedIds.includes(o.id) ? (
+              {isMine(o) ? (
+                <Text style={styles.hintText}>Это ваше объявление</Text>
+              ) : respondedIds.includes(o.id) ? (
                 <>
                   <Text style={styles.respondedText}>✓ Вы откликнулись</Text>
                   {contacts[o.id] && (
@@ -1609,12 +1965,19 @@ function setPins(list){pins.clearLayers();list.forEach(function(p){L.marker([p.l
                       <Text style={styles.helpButtonText}>Связаться</Text>
                     </TouchableOpacity>
                   )}
+                  {!o.is_partner && (
+                    <TouchableOpacity
+                      style={styles.helpButton}
+                      onPress={() => openReview(o.id, o.user_id)}>
+                      <Text style={styles.helpButtonText}>Я получил(а) — оценить</Text>
+                    </TouchableOpacity>
+                  )}
                 </>
               ) : (
                 <>
                   <TouchableOpacity
                     style={styles.helpButton}
-                    onPress={() => respondToRequest(o.id, o.title)}
+                    onPress={() => respondToRequest(o.id, o.title, o.user_id)}
                     disabled={loading}>
                     <Text style={styles.helpButtonText}>Взять</Text>
                   </TouchableOpacity>
@@ -1879,7 +2242,9 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: 'bold',
   },
-  backButton: {
+    backButton: {
+    display: 'none',
+    marginTop: 16,
     marginTop: 16,
     padding: 12,
     alignItems: 'center',
@@ -1998,6 +2363,53 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     fontSize: 13,
   },
+  profileChip: {
+    alignSelf: 'flex-end',
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#E8F5E9',
+    borderRadius: 20,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    marginBottom: 12,
+  },
+  profileChipText: { color: '#2E7D32', fontWeight: '600', marginLeft: 6 },
+  avatarSmall: {
+    width: 28, height: 28, borderRadius: 14, backgroundColor: '#2E7D32',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  avatarSmallText: { color: '#fff', fontWeight: 'bold' },
+  avatarBig: {
+    width: 88, height: 88, borderRadius: 44, backgroundColor: '#2E7D32',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  avatarBigText: { color: '#fff', fontSize: 40, fontWeight: 'bold' },
+  trustBadge: { borderWidth: 1.5, borderRadius: 16, paddingVertical: 4, paddingHorizontal: 12, marginBottom: 16 },
+  statsRow: { flexDirection: 'row', width: '100%', justifyContent: 'space-between', marginBottom: 8 },
+  statBox: { flex: 1, backgroundColor: '#F5F5F5', borderRadius: 10, padding: 12, marginHorizontal: 4, alignItems: 'center' },
+  statNumber: { fontSize: 18, fontWeight: 'bold', color: '#333' },
+  statLabel: { fontSize: 12, color: '#777', marginTop: 2 },
+  fieldLabel: { alignSelf: 'flex-start', fontSize: 14, color: '#555', fontWeight: '600', marginBottom: 8 },
+  districtWrap: { flexDirection: 'row', flexWrap: 'wrap', width: '100%' },
+  districtChip: { borderWidth: 1, borderColor: '#ccc', borderRadius: 16, paddingVertical: 6, paddingHorizontal: 12, margin: 4 },
+  districtChipActive: { backgroundColor: '#2E7D32', borderColor: '#2E7D32' },
+  districtChipText: { color: '#333' },
+  hintText: { fontSize: 12, color: '#999', textAlign: 'center', marginTop: 4 },
+  helperOption: {
+    flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: '#ddd',
+    borderRadius: 10, padding: 12, marginBottom: 8,
+  },
+  helperOptionText: { flex: 1, marginLeft: 10, fontSize: 16, color: '#333', fontWeight: '600' },
+  topBack: { alignSelf: 'flex-start', paddingVertical: 8, marginBottom: 8 },
+    topRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', width: '100%' },
+  closeMapButton: {
+    position: 'absolute', top: 54, right: 16, backgroundColor: '#fff', borderRadius: 20,
+    paddingVertical: 10, paddingHorizontal: 16, elevation: 4, shadowColor: '#000',
+    shadowOpacity: 0.25, shadowRadius: 4, shadowOffset: { width: 0, height: 2 },
+  },
+  closeMapText: { fontSize: 15, fontWeight: '600', color: '#333' },
+  deleteLink: { marginTop: 20, padding: 10, alignItems: 'center' },
+  deleteLinkText: { color: '#C62828', fontSize: 14, textDecorationLine: 'underline' },
   linkButton: {
     marginTop: 12,
     padding: 10,
