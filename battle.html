@@ -126,7 +126,7 @@ function addRow(district, label, extraClass, text){
   a.href = waLink(text);
   a.innerHTML = '<span class="dot"></span><span class="name">' + label +
     '<span class="count" data-d="' + district + '"></span></span><span class="plus">+</span>';
-  a.addEventListener('click', function(){ sendClick(district); });
+   a.addEventListener('click', function(e){ e.preventDefault(); sendClick(district); setTimeout(function(){ location.href = a.href; }, 600); });
   list.appendChild(a);
 }
 
