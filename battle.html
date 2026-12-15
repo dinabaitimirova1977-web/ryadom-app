@@ -42,12 +42,16 @@ h1{font-size:30px;line-height:1.15;font-weight:800;text-align:center;margin-bott
   border-radius:14px;padding:14px;margin:18px 0 22px}
 .ig:active{background:var(--green-dark)}
 footer{text-align:center;color:var(--muted);font-size:14px}
+.count{display:block;font-size:14px;font-weight:600;color:var(--muted);margin-top:2px}
+.total{text-align:center;color:var(--muted);font-size:15px;margin:-8px 0 18px;min-height:1em}
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>Какой район Атырау самый добрый?</h1>
   <p class="lead">Нажмите на свой район и отправьте «+». Каждый помощник — очко вашему району.</p>
+
+  <p class="total" id="total"></p>
 
   <div class="list" id="list"></div>
 
@@ -62,6 +66,8 @@ footer{text-align:center;color:var(--muted);font-size:14px}
 <script>
 // Номер WhatsApp организатора (без +)
 const PHONE = '77783279491';
+// Сервер счётчика нажатий
+const API = 'https://89-126-195-224.sslip.io/api/battle';
 
 // Чтобы добавить район — допишите строку в этот список
 const DISTRICTS = [
@@ -75,21 +81,67 @@ function waLink(text){
 }
 
 const list = document.getElementById('list');
+let counts = {};
+
+function word(n){
+  const a = n % 10, b = n % 100;
+  if (a === 1 && b !== 11) return 'нажатие';
+  if (a >= 2 && a <= 4 && (b < 12 || b > 14)) return 'нажатия';
+  return 'нажатий';
+}
+
+function paint(){
+  let total = 0;
+  document.querySelectorAll('.count').forEach(function(el){
+    const n = counts[el.dataset.d] || 0;
+    total += n;
+    el.textContent = '👆 ' + n + ' ' + word(n);
+  });
+  document.getElementById('total').textContent =
+    'Активность: ' + total + ' ' + word(total) + '. Победителя считаем по сообщениям в WhatsApp.';
+}
+
+function load(){
+  fetch(API + '/stats', { cache: 'no-store' })
+    .then(function(r){ return r.json(); })
+    .then(function(d){ counts = d || {}; paint(); })
+    .catch(function(){});
+}
+
+function sendClick(district){
+  const body = JSON.stringify({ district: district });
+  try {
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon(API + '/click', new Blob([body], { type: 'text/plain' }));
+      return;
+    }
+  } catch (e) {}
+  fetch(API + '/click', { method: 'POST', body: body, keepalive: true,
+    headers: { 'Content-Type': 'text/plain' } }).catch(function(){});
+}
+
+function addRow(district, label, extraClass, text){
+  const a = document.createElement('a');
+  a.className = 'row' + (extraClass ? ' ' + extraClass : '');
+  a.href = waLink(text);
+  a.innerHTML = '<span class="dot"></span><span class="name">' + label +
+    '<span class="count" data-d="' + district + '"></span></span><span class="plus">+</span>';
+  a.addEventListener('click', function(){ sendClick(district); });
+  list.appendChild(a);
+}
 
 DISTRICTS.forEach(function(name){
-  const a = document.createElement('a');
-  a.className = 'row';
-  a.href = waLink(name + ' +\nИмя: \nЧем могу помочь: ');
-  a.innerHTML = '<span class="dot"></span><span class="name">' + name + '</span><span class="plus">+</span>';
-  list.appendChild(a);
+  addRow(name, name, '', name + ' +\nИмя: \nЧем могу помочь: ');
 });
 
 // Кнопка для тех, чьего района нет в списке
-const other = document.createElement('a');
-other.className = 'row other';
-other.href = waLink('Другой район +\nРайон: \nИмя: \nЧем могу помочь: ');
-other.innerHTML = '<span class="dot"></span><span class="name">Другой район<small>Нет вашего района? Нажмите сюда</small></span><span class="plus">+</span>';
-list.appendChild(other);
+addRow('Другой район', 'Другой район<small>Нет вашего района? Нажмите сюда</small>', 'other',
+  'Другой район +\nРайон: \nИмя: \nЧем могу помочь: ');
+
+paint();
+load();
+setInterval(load, 30000);
+document.addEventListener('visibilitychange', function(){ if (!document.hidden) load(); });
 </script>
 </body>
 </html>
